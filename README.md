@@ -8,28 +8,18 @@ Python CLI tools that automate two repetitive monthly bookkeeping tasks for e-co
 ## Implemented Features
 
 ### `src/fetch_invoices.py`
-- Connects securely over `IMAP4_SSL` using credentials loaded from `.env` and opens the target mailbox folder in read-only mode (`BODY.PEEK[]` avoids changing message flags).
-- Filters emails by an inclusive date range (`DD-MM-YYYY`) using locale-independent IMAP search dates (`SINCE` / `BEFORE`).
-- Normalizes text (lowercase, Polish diacritic folding with `ł -> l`, whitespace collapsing) before matching both email subjects and PDF correction keywords.
-- Precompiles regex patterns supporting Polish and English default keywords (16 PL + 7 EN) configurable via `INVOICE_SUBJECT_KEYWORDS` and `CORRECTION_KEYWORDS`, using strict ASCII boundaries `(?<![a-z0-9])...(?![a-z0-9])` for short codes (`fv`, `fs`, `fks`, and any custom term up to 3 characters).
-- Decodes MIME headers with unknown-charset fallback and sanitizes attachment filenames against path traversal, control characters, and Windows reserved device names (`CON`, `PRN`, `AUX`, `NUL`, `COM1-9`, `LPT1-9`), capping length at 150 characters.
-- Validates `%PDF-` header magic bytes and enforces `MAX_FILE_SIZE_MB` (default `1.0`).
-- Extracts PDF text in memory via `pdfplumber` (no temporary file written to disk), computes a `SHA-256` fingerprint from normalized alphanumeric text (falling back to raw PDF bytes for scanned/image-only PDFs or extraction errors), skips duplicates within a run, and routes detected credit notes/corrections into a `corrections/` subfolder.
-- Saves files into `cost_invoices_MM_YYYY/` (appending numeric suffixes such as `(1)` to prevent overwriting existing folders or identically named PDFs).
-- Supports an optional `--open` flag on Windows to open the destination directory.
+- **Read-only IMAP:** Connects via `IMAP4_SSL` (`.env` credentials), filters inclusive `DD-MM-YYYY` ranges (`SINCE`/`BEFORE`), and opens folders read-only (`BODY.PEEK[]`) to keep message flags intact.
+- **Normalized keyword matching:** Folds Polish diacritics (`ł -> l`) and precompiles PL/EN regexes (`INVOICE_SUBJECT_KEYWORDS`, `CORRECTION_KEYWORDS`) with strict boundaries for short codes (`fv`, `fs`, `fks`, <= 3 chars).
+- **Attachment safety:** Decodes MIME headers, sanitizes filenames (path traversal, Windows reserved names, 150-char cap), verifies `%PDF-` magic bytes, and enforces `MAX_FILE_SIZE_MB` (default `1.0`).
+- **Deduplication & sorting:** Extracts PDF text in memory (`pdfplumber`), deduplicates via `SHA-256` (raw-bytes fallback for scans/errors), and routes credit notes into `corrections/`.
+- **Safe output:** Saves to `cost_invoices_MM_YYYY/` with numeric suffixes to prevent overwrites; optional `--open` flag on Windows.
 
 ### `src/generate_ledger.py`
-- Loads three Allegro exports: revenue workbook (`.xlsx`, sheet `operacje`), purchase costs (`.csv`), and commissions/fees (`.csv`).
-- Reads CSV files using `utf-8-sig` with `cp1250` fallback and delimiter detection (`;`, `,`, `\t`), stripping outer wrapping apostrophes added by Allegro exports without destroying internal apostrophes.
-- Maps source headers to canonical names without duplicate target collisions and validates required columns before processing.
-- Parses mixed date formats safely: **ISO 8601 UTC** timestamps in `koszty.csv` are parsed with `format="ISO8601"` and converted to `Europe/Warsaw` local time, while `DD.MM.YYYY HH:MM` timestamps in `przychody.xlsx` and `prowizje.csv` are parsed with `dayfirst=True`.
-- Parses Polish and English currency formats (non-breaking spaces, Unicode minus, `zł`/`PLN`, mixed separators, and `'-'` placeholders on refund shipping cells) as well as integer or unit-labeled quantities (e.g. `2 szt.`).
-- Splits Allegro offer descriptions (including multi-segment `|` orders), detects returns (via operation text, `refund` wording, or `SELLER_USERNAME`), labels Allegro Lokalnie UUID offers, and calculates unit prices safely.
-- Excludes personal/private purchases via escaped regex matching from `PRIVATE_KEYWORDS_FILE` or `PRIVATE_KEYWORDS`.
-- Appends revenue return rows as cost correction entries (see known limitations below).
-- Extracts order UUIDs from `Szczegóły operacji`, filters out `Podsumowanie miesiąca` summary rows if present, and labels positive net fee rows as `Zwrot prowizji`.
-- Prevents Excel formula injection (CWE-1236) by writing untrusted text strictly via `write_string()` and prefixing values starting with `=`, `+`, `-`, `@`, `\t`, or `\r` with `'`.
-- Handles empty datasets safely (writes `0.0` instead of invalid `SUM(J2:J1)` ranges) and outputs a formatted 4-tab workbook (`Ewidencja_MM_YYYY.xlsx`).
+- **Robust ingestion:** Loads Allegro `przychody.xlsx` (`operacje`), `koszty.csv`, and `prowizje.csv` with `utf-8-sig`/`cp1250` fallback, delimiter detection, outer-apostrophe cleanup, header mapping, and required-column validation.
+- **Localized parsing:** Converts `ISO 8601 UTC` timestamps (`koszty.csv`) to `Europe/Warsaw`, parses `DD.MM.YYYY` dates (`dayfirst=True`), and handles PL/EN currency formats, `'-'` placeholders, and unit quantities (e.g. `2 szt.`).
+- **Business logic:** Splits multi-segment (`|`) offers, detects returns and Allegro Lokalnie UUIDs, excludes private purchases (`PRIVATE_KEYWORDS_FILE`/`PRIVATE_KEYWORDS`), and appends refund rows to costs.
+- **Commissions cleanup:** Extracts order UUIDs, drops `Podsumowanie miesiąca` rows, and tags positive net fee entries as `Zwrot prowizji`.
+- **Secure Excel export:** Prevents formula injection (CWE-1236) via `write_string()` and `'` prefixing, handles empty ranges safely, and outputs a 4-tab `Ewidencja_MM_YYYY.xlsx` workbook.
 
 ## Data Flow
 
@@ -77,38 +67,6 @@ All screenshots below are generated exclusively from anonymized, fictional data 
 ### Commissions (`Prowizje`)
 ![Sample ledger commissions](docs/screenshots/commissions.png)
 
-## Generated Excel Structure
-
-| Sheet | Column | Header | Description |
-| --- | --- | --- | --- |
-| `Podsumowanie` | A | `Kategoria` | `SUMA PRZYCHODÓW`, `SUMA KOSZTÓW TOWARÓW`, `SUMA PROWIZJI ALLEGRO`, `ZYSK NETTO (SALDO)` |
-| `Podsumowanie` | B | `Wartość (PLN)` | Links to sheet totals (`=Przychody!J{row}`, `=Koszty!H{row}`, `=Prowizje!F{row}`) and net balance `=B2-B3+B4` (`Obciążenia` are negative) |
-| `Przychody` | A | `Lp.` | Sequential row index |
-| `Przychody` | B | `Data` | Operation date (`DD.MM.YYYY`) |
-| `Przychody` | C | `Identyfikator płatności` | Payment UUID |
-| `Przychody` | D | `Kupujący` | Buyer login and address string (sanitized against formula injection) |
-| `Przychody` | E | `Numer oferty/zwrotu` | Offer ID or `[ZWROT]` + reference ID |
-| `Przychody` | F | `Tytuł` | Parsed offer title(s) or refund description |
-| `Przychody` | G | `Ilość sztuk` | Parsed integer quantity |
-| `Przychody` | H | `Cena` | Unit price excluding shipping: `(total - shipping) / qty` |
-| `Przychody` | I | `Dostawa` | Shipping amount (`0.00` if `'-'`, negative for returns) |
-| `Przychody` | J | `Razem` | Total operation amount (red highlight if `< 0`; total row uses `=SUM(J2:J{n})`) |
-| `Przychody` | K | `Suma narastająco` | Cumulative running sum of `Razem` |
-| `Koszty` | A | `Lp.` | Sequential row index |
-| `Koszty` | B | `Data` | Purchase date (`Europe/Warsaw`) or return date (`DD.MM.YYYY`) |
-| `Koszty` | C | `Numer oferty` | Supplier offer ID (stored as text) or `[ZWROT]` |
-| `Koszty` | D | `Tytuł` | Offer title or cost adjustment description |
-| `Koszty` | E | `Ilość sztuk` | Parsed integer quantity |
-| `Koszty` | F | `Cena jedn.` | Unit cost |
-| `Koszty` | G | `Dostawa` | Shipping (`0.00` for CSV rows, return shipping for refund rows) |
-| `Koszty` | H | `Razem` | `round(qty * unit_price, 2)` or refund amount (red highlight for returns/`< 0`; total row uses `=SUM(H2:H{n})`) |
-| `Prowizje` | A | `Lp.` | Sequential row index |
-| `Prowizje` | B | `Data` | Fee operation date (`DD.MM.YYYY`) |
-| `Prowizje` | C | `Numer zamówienia` | Order UUID extracted from `Szczegóły operacji` |
-| `Prowizje` | D | `Tytuł` | Offer/operation name (`Nazwa oferty`) |
-| `Prowizje` | E | `Typ operacji` | `Zwrot prowizji` if net amount `> 0`, otherwise original `Typ operacji` |
-| `Prowizje` | F | `Kwota` | `round(Uznania + Obciążenia, 2)` (green highlight if `> 0`; total row uses `=SUM(F2:F{n})`) |
-
 ## Known Limitations & Manual Reconciliation Steps
 
 The scripts automate extraction and initial ledger generation, while the following checks remain manual by design:
@@ -116,12 +74,8 @@ The scripts automate extraction and initial ledger generation, while the followi
 - **Supplier shipping & quantity discounts:** Allegro's `Dane dotyczące zakupów` CSV does not include delivery costs or volume discounts (`Dostawa` defaults to `0.00` for CSV purchase rows).
 - **Return rows in `Koszty`:** Refund entries are seeded from `przychody.xlsx` using customer refund amounts and refund dates. Before final accounting, replace them with actual supplier credit-note amounts, supplier offer IDs, and credit-note issue dates (or remove cancelled, unshipped orders that have no invoice).
 - **Buyer details on return rows in `Przychody`:** Allegro records refund entries under `SELLER_USERNAME`; replace the buyer field with the original buyer details when required.
-- **Duplicate rows in `koszty.csv`:** Because the purchase export has no order ID, identical rows purchased in the same second are not automatically dropped.
 - **Correction classification, proformas & secondary sources:** `fetch_invoices.py` scans one IMAP account per run; review `corrections/` for false positives (e.g. refund clauses in ordinary invoice footers), note that `"faktur"` / `"invoice"` also match proforma emails, and collect invoices from secondary mailboxes or retail portals manually.
 - **Glued short codes:** ASCII boundary guards (`(?<![a-z0-9])fv(?![a-z0-9])`) match `FV/123`, `FV_123`, and `FV 123` while avoiding words like `fvs`, but do not match glued codes such as `FV123/2026`.
-- **Non-ASCII IMAP folder names:** Folder names with Polish diacritics require IMAP modified UTF-7 encoding; ASCII names are recommended.
-- **Non-automated documents:** Monthly Allegro commission invoices, bank statements, off-Allegro purchases, and private asset sale deductions are handled outside these scripts.
-- **Re-indexing after manual edits:** If you manually delete rows in `Koszty` inside Excel, renumber `Lp.` and re-sort by date.
 
 ## Tech Stack
 
@@ -209,16 +163,7 @@ Append `--open` on Windows to open the generated folder or workbook automaticall
 ## Security & Privacy
 
 - All credentials and account-specific settings (`IMAP_SERVER`, `EMAIL_USER`, `EMAIL_PASS`, `SELLER_USERNAME`) are loaded solely from environment variables or `.env`.
-- `przychody.xlsx` contains real buyer PII (names, company names, and postal addresses, covered by GDPR/RODO). Never commit raw exports, generated ledgers, invoices, or unredacted screenshots.
 - `.gitignore` excludes `.env`, `config/private_keywords.txt`, `data/`, real `*.csv`/`*.xlsx`/`*.pdf` files, local notes, and virtual environments.
 - Only fictional, anonymized fixtures reside in `samples/`, and only screenshots produced from them belong in `docs/screenshots/`.
 - All untrusted strings written to Excel are neutralized against formula injection (CWE-1236).
 - Downloaded PDF attachments undergo filename sanitization and `%PDF-` magic-byte verification before being written to disk.
-
-## Roadmap
-
-- Add `pytest` unit tests for text normalization, regex keyword matching, date parsing (`ISO 8601 UTC` + `DD.MM.YYYY`), currency parsing, formula sanitization, filename sanitization, and offer description splitting.
-- Add persistent hash storage (SQLite/JSON) in `src/fetch_invoices.py` to deduplicate invoices across overlapping runs.
-- Support multiple IMAP accounts in a single run, proforma exclusion keywords, and IMAP modified UTF-7 encoding for non-ASCII mailbox folder names.
-- Unify both scripts behind a single subcommand CLI entrypoint.
-- Evaluate optional Allegro REST API and KSeF API integrations to replace manual report exports and invoice checks.
