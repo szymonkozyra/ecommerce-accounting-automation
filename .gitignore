@@ -1,0 +1,37 @@
+# Environment & secrets
+.env
+.env.*
+!.env.example
+
+# Private filter lists
+config/private_keywords.txt
+
+# Runtime data & generated reports (contains personal/financial records)
+data/
+!samples/
+faktury_kosztowe_*/
+Ewidencja_*.xlsx
+*.csv
+!samples/*.csv
+*.xlsx
+*.xls
+*.pdf
+
+# Python cache & virtual environments
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+env/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# IDE & OS metadata
+.vscode/
+.idea/
+*.swp
+.DS_Store
+Thumbs.db
+desktop.ini

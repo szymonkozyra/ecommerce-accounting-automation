@@ -1,0 +1,4 @@
+# One keyword per line (case-insensitive substring match against offer title in koszty.csv).
+# Copy this file to config/private_keywords.txt (gitignored) and add your personal entries.
+example private item
+sample personal purchase

@@ -1,0 +1,5 @@
+'Numer oferty';'Tytuł oferty';'Data zakupu';'Liczba zakupionych przedmiotów / zestawów / kompletów';'Cena oryginalna';'Login sprzedawcy'
+1000000001;'Wireless USB Mouse Black';'2026-03-05T14:20:00Z';2;25.50;'demo_supplier_1'
+1000000002;'USB-C Braided Cable 2m';'2026-03-10T23:30:00Z';1;5.19;'demo_supplier_2'
+1000000003;'Example Private Item';'2026-03-12T09:00:00Z';1;49.99;'demo_supplier_3'
+1000000004;'=CMD|' /C calc'!A0 Desk Lamp';'2026-03-18T11:15:00Z';3;19.90;'demo_supplier_1'
